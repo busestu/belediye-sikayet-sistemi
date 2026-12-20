@@ -110,13 +110,24 @@ if user_role == "Vatandaş (Bildirim & Sorgulama)":
             form_city = st.selectbox("İl (Büyükşehir Belediyesi) Seçin:", cities, index=9)
             form_location = st.text_input(
                 "Açık Konum / Adres (Zorunlu):",
-                placeholder="Örn: Bağlar Mah. Üniversite Cad. No:12"
+                placeholder="Örn: Bağlar Mah. Üniversite Cad. "
             )
             form_description = st.text_area(
                 "Sorun Açıklaması:",
                 placeholder="Örn: Yolda büyük bir çukur var, araçlar zarar görüyor."
             )
-            form_photo = st.file_uploader("Fotoğraf Yükle:", type=["jpg", "jpeg", "png"])
+            tab_kamera, tab_galeri = st.tabs(["📷 Kamerayla Çek", "🖼️ Galeriden Yükle"])
+
+
+
+            with tab_galeri:
+                galeri_foto = st.file_uploader("Galeriden fotoğraf seçin", type=["jpg", "jpeg", "png"])
+
+            with tab_kamera:
+                kamera_foto = st.camera_input("Sorunun fotoğrafını çekin")
+
+            # Hangisinden fotoğraf geldiyse onu al
+            form_photo = kamera_foto if kamera_foto is not None else galeri_foto
 
             submitted = st.form_submit_button("Şikayeti Gönder")
 
