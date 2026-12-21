@@ -6,3 +6,4 @@ pillow
 folium
 streamlit-folium
 requests
+streamlit-js-eval
