@@ -90,7 +90,7 @@ user_role = st.sidebar.radio(
 # VIEW 1: CITIZEN INTERFACE
 # =====================================================================
 if user_role == "Citizen (Report & Track)":
-    st.header("📢 Citizen Complaint and Tracking Portal")
+    st.header("📢 Citizen Complaint Portal")
 
     citizen_tab1, citizen_tab2 = st.tabs(["Submit New Complaint", "Track Status & Rate"])
 
@@ -101,11 +101,11 @@ if user_role == "Citizen (Report & Track)":
 
             form_city = st.selectbox("Select City (Metropolitan Municipality):", cities, index=9)
             form_location = st.text_input(
-                "Full Location / Address (Required):",
+                "Full Location / Address*:",
                 placeholder="Örn: Eski Bağlar Mah. Üniversite Cad., Tepebaşı"
             )
             form_description = st.text_area(
-                "Issue Description (Turkish):",
+                "Issue Description:",
                 placeholder="Örn: Yolda büyük bir çukur var, araçlar zarar görüyor."
             )
             form_photo = st.file_uploader(
