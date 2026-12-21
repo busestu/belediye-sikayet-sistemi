@@ -1,6 +1,3 @@
-
-
-
 import io
 import json
 import os
@@ -67,15 +64,15 @@ Evaluate the complaint content and the address INDEPENDENTLY, then return ONLY v
   Set to `true` if all 4 levels are identifiable.
   Set to `false` ONLY if one or more of the 4 levels is genuinely missing or vague.
 - `location_error` (string or null):
-  If `is_location_valid` is `false`, write a short, polite 1-sentence error IN TURKISH specifying which part is missing and asking the user to write the address in more detail.
+  If `is_location_valid` is `false`, write a short, polite 1-sentence error IN ENGLISH specifying which part is missing and asking the user to write the address in more detail.
   If `is_location_valid` is `true`, set to `null`.
 - `standardized_location` (string or null):
   If `is_location_valid` is `true`, normalize the address into this EXACT single Turkish format so identical locations match character-for-character:
   "<Mahalle> Mahallesi, <Cadde and/or Sokak>, <İlçe>, <İl>"
   Rules for standardization:
-  - Expand all abbreviations consistently: "Mah."/"Mh" -> "Mahallesi", "Cd."/"Cad." -> "Caddesi", "Sk."/"Sok." -> "Sokak", "Blv." -> "Bulvarı".
-  - Use proper Turkish Title Case.
-  - Remove building, door, or apartment numbers so reports from the same street match identically.
+- Expand all abbreviations consistently: "Mah."/"Mh" -> "Mahallesi", "Cd."/"Cad." -> "Caddesi", "Sk."/"Sok." -> "Sokak", "Blv." -> "Bulvarı".
+- Use proper Turkish Title Case.
+- Remove building, door, or apartment numbers so reports from the same street match identically.
   If `is_location_valid` is `false`, set to `null`.
 
 3. Overall Content Decision:
@@ -85,7 +82,7 @@ Evaluate the complaint content and the address INDEPENDENTLY, then return ONLY v
   Set `rejection_reason` to `null` and fill `department` and `urgency`.
 
 4. Image Description (`image_description`):
-- If `is_image_valid` is `true`, write a very short phrase of 2 to 5 words IN TURKISH naming only the core municipal issue visible in the image, without extra details or filler words.
+- If `is_image_valid` is `true`, write a very short phrase of 2 to 5 words IN ENGLISH naming only the core municipal issue visible in the image, without extra details or filler words.
 - Otherwise, set to `null`.
 
 5. Department (ONLY one of these exact 3 English strings for valid complaints):
@@ -169,7 +166,7 @@ Output format (ONLY this JSON structure):
                 location=cleaned_location,
                 description="",
                 is_valid_complaint=False,
-                rejection_reason="Lütfen adresi il, ilçe, mahalle ve cadde/sokak bilgilerini içerecek şekilde daha detaylı yazın.",
+                rejection_reason="Please write the address in more detail, including the city, district, neighborhood, and avenue/street.",
             )
 
         image_status_note = (
@@ -203,7 +200,6 @@ Output format (ONLY this JSON structure):
                     contents=contents,
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        temperature=0.0,
                         thinking_config=types.ThinkingConfig(
                             thinking_level=thinking_level
                         ),
@@ -240,7 +236,7 @@ Output format (ONLY this JSON structure):
                 is_valid_complaint=False,
                 rejection_reason=(
                     data.get("location_error")
-                    or "Lütfen adresi il, ilçe, mahalle ve cadde/sokak bilgilerini içerecek şekilde daha detaylı yazın."
+                    or "Please write the address in more detail, including the city, district, neighborhood, and avenue/street."
                 ),
             )
 
