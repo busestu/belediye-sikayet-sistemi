@@ -6,6 +6,11 @@ import plotly.express as px
 import streamlit as st
 from streamlit_folium import st_folium
 
+try:
+    from streamlit_js_eval import get_geolocation
+except ImportError:
+    get_geolocation = None
+
 import database as db
 from analyzer_llm import ComplaintAnalyzer
 
@@ -22,10 +27,16 @@ defaults = {
     "searched_id": "",
     "picked_coords": None,
     "picked_address": "",
+    "gps_coords": None,
+    "gps_city": None,
+    "gps_initialized": False,
+    "trigger_use_gps": False,
+    "citizen_city_select": "Eskişehir",
     "prev_citizen_city": "Eskişehir",
     "prev_user_role": "Citizen (Report & Track)",
     "map_reset_id": 0,
     "form_reset_id": 0,
+    "addr_version": 0,
 }
 for k, v in defaults.items():
     if k not in st.session_state:
@@ -74,8 +85,34 @@ cities = list(CITY_COORDS.keys())
 departments = ["Municipal Police", "Public Works Department", "Sanitation Department"]
 
 
+def _match_supported_city(raw_province: str):
+    if not raw_province:
+        return None
+
+    def norm(text: str) -> str:
+        return (
+            text.strip()
+            .replace("İ", "i")
+            .replace("I", "ı")
+            .lower()
+            .replace("ı", "i")
+            .replace("ğ", "g")
+            .replace("ü", "u")
+            .replace("ş", "s")
+            .replace("ö", "o")
+            .replace("ç", "c")
+        )
+
+    target = norm(raw_province)
+    for city_name in cities:
+        c_norm = norm(city_name)
+        if c_norm == target or c_norm in target:
+            return city_name
+    return None
+
+
 @st.cache_data(show_spinner=False, ttl=3600)
-def reverse_geocode(lat: float, lon: float) -> str:
+def reverse_geocode_with_city(lat: float, lon: float):
     try:
         url = "https://nominatim.openstreetmap.org/reverse"
         params = {
@@ -116,14 +153,15 @@ def reverse_geocode(lat: float, lon: float) -> str:
                 or addr.get("state")
                 or ""
             )
+            detected_city = _match_supported_city(province)
             parts = [p for p in [neighbourhood, road, district, province] if p]
             if parts:
                 unique_parts = list(dict.fromkeys(parts))
-                return ", ".join(unique_parts)
-            return data.get("display_name", "")
+                return ", ".join(unique_parts), detected_city
+            return data.get("display_name", ""), detected_city
     except Exception:
         pass
-    return f"Pinned Location ({lat:.5f}, {lon:.5f})"
+    return f"Pinned Location ({lat:.5f}, {lon:.5f})", None
 
 
 def format_duration(minutes) -> str:
@@ -162,13 +200,9 @@ def db_get_report_by_id(report_id):
     return db.get_report(report_id)
 
 
-def db_get_incoming_reports(city):
+def db_get_all_active_reports(city):
     municipality = get_municipality_name(city)
-    return db.get_incoming_reports(municipality=municipality)
-
-
-def db_assign_report(report_id, department):
-    db.assign_report(report_id, department)
+    return db.get_all_active_reports(municipality=municipality)
 
 
 def db_get_open_reports(city, department):
@@ -226,41 +260,92 @@ if user_role == "Citizen (Report & Track)":
 
     citizen_tab1, citizen_tab2 = st.tabs(["Submit New Complaint", "Track Status & Rate"])
 
-    # --- TAB 1: NEW COMPLAINT FORM (MAP + LLM INTEGRATED) ---
+    # --- TAB 1: NEW COMPLAINT FORM (GPS + MAP + LLM INTEGRATED) ---
     with citizen_tab1:
-        # Show the notification ONLY for the freshly created report, with instant dismiss
-        if st.session_state.last_created_info is not None:
-            info = st.session_state.last_created_info
-            notif_col, close_col = st.columns([6, 1])
-            with notif_col:
-                st.success("✅ Your report has been submitted and sent to municipal dispatch!")
-                st.info(f"🔑 **Your Complaint Tracking Number:** `{info['id']}`")
-            with close_col:
-                st.write("")
-                if st.button("✖ Close", use_container_width=True):
-                    st.session_state.last_created_info = None
-                    st.rerun()
+        # Ask browser for current GPS location on initial load
+        if get_geolocation is not None:
+            gps_data = get_geolocation(component_key="browser_gps")
+            if isinstance(gps_data, dict) and isinstance(gps_data.get("coords"), dict):
+                coords = gps_data["coords"]
+                if coords.get("latitude") is not None and coords.get("longitude") is not None:
+                    live_gps = (
+                        round(float(coords["latitude"]), 6),
+                        round(float(coords["longitude"]), 6),
+                    )
+                    st.session_state.gps_coords = live_gps
+
+                    # Apply GPS automatically ONCE on first open (never overwrites manual map clicks later)
+                    if not st.session_state.gps_initialized:
+                        st.session_state.gps_initialized = True
+                        st.session_state.picked_coords = live_gps
+                        addr_text, detected_city = reverse_geocode_with_city(live_gps[0], live_gps[1])
+                        st.session_state.picked_address = addr_text
+                        st.session_state.gps_city = detected_city
+                        if detected_city in cities:
+                            st.session_state.citizen_city_select = detected_city
+                            st.session_state.prev_citizen_city = detected_city
+                        st.session_state.map_reset_id += 1
+                        st.session_state.addr_version += 1
+                        st.rerun()
+
+        # Handle "Use My Current Location" button trigger safely BEFORE selectbox renders
+        if st.session_state.trigger_use_gps:
+            st.session_state.trigger_use_gps = False
+            if st.session_state.gps_coords is not None:
+                glat, glon = st.session_state.gps_coords
+                st.session_state.picked_coords = (glat, glon)
+                st.session_state.last_created_info = None
+                addr_text, detected_city = reverse_geocode_with_city(glat, glon)
+                st.session_state.picked_address = addr_text
+                st.session_state.gps_city = detected_city
+                if detected_city in cities:
+                    st.session_state.citizen_city_select = detected_city
+                    st.session_state.prev_citizen_city = detected_city
+                st.session_state.map_reset_id += 1
+                st.session_state.addr_version += 1
+                st.rerun()
 
         st.subheader("1. Select City & Pin Exact Location on Map")
 
-        form_city = st.selectbox("Select City (Metropolitan Municipality):", cities, index=9)
+        city_col, gps_btn_col = st.columns([3, 1.5])
+        with city_col:
+            form_city = st.selectbox(
+                "Select City (Metropolitan Municipality):",
+                cities,
+                key="citizen_city_select",
+            )
+        with gps_btn_col:
+            st.write("")
+            st.write("")
+            if st.button("📍 Use My Current Location", use_container_width=True):
+                if st.session_state.gps_coords is not None:
+                    st.session_state.trigger_use_gps = True
+                    st.rerun()
+                else:
+                    st.warning(
+                        "Location permission not granted yet. Allow browser location access or click directly on the map."
+                    )
 
-        # If city changes, clear pinned location & old success banner
+        # If user manually switches city, clear pinned location & old success message
         if form_city != st.session_state.prev_citizen_city:
             st.session_state.prev_citizen_city = form_city
             st.session_state.picked_coords = None
             st.session_state.picked_address = ""
             st.session_state.last_created_info = None
             st.session_state.map_reset_id += 1
+            st.session_state.addr_version += 1
             st.rerun()
 
         default_lat, default_lon = CITY_COORDS[form_city]
-        map_center = (
-            list(st.session_state.picked_coords)
-            if st.session_state.picked_coords is not None
-            else [default_lat, default_lon]
-        )
-        map_zoom = 15 if st.session_state.picked_coords is not None else 12
+        if st.session_state.picked_coords is not None:
+            map_center = list(st.session_state.picked_coords)
+            map_zoom = 16
+        elif st.session_state.gps_coords is not None and st.session_state.gps_city == form_city:
+            map_center = list(st.session_state.gps_coords)
+            map_zoom = 14
+        else:
+            map_center = [default_lat, default_lon]
+            map_zoom = 12
 
         pick_map = folium.Map(location=map_center, zoom_start=map_zoom, tiles="OpenStreetMap")
         if st.session_state.picked_coords is not None:
@@ -270,7 +355,9 @@ if user_role == "Citizen (Report & Track)":
                 icon=folium.Icon(color="red", icon="map-pin", prefix="fa"),
             ).add_to(pick_map)
 
-        st.caption("📍 Click anywhere on the map below to mark the exact location of the issue.")
+        st.caption(
+            "📍 Allow browser location to start at your current position, or pan/click anywhere on the map to move the pin."
+        )
         map_data = st_folium(
             pick_map,
             height=340,
@@ -279,7 +366,7 @@ if user_role == "Citizen (Report & Track)":
             key=f"citizen_map_{form_city}_{st.session_state.map_reset_id}",
         )
 
-        # Capture new click on the map -> reverse geocode & clear any previous banner
+        # Capture manual click on the map -> reverse geocode & clear previous success message
         if map_data and map_data.get("last_clicked"):
             clicked_coords = (
                 round(map_data["last_clicked"]["lat"], 6),
@@ -289,9 +376,11 @@ if user_role == "Citizen (Report & Track)":
                 st.session_state.picked_coords = clicked_coords
                 st.session_state.last_created_info = None
                 with st.spinner("📍 Detecting address from map pin..."):
-                    st.session_state.picked_address = reverse_geocode(
+                    addr_text, _ = reverse_geocode_with_city(
                         clicked_coords[0], clicked_coords[1]
                     )
+                    st.session_state.picked_address = addr_text
+                st.session_state.addr_version += 1
                 st.rerun()
 
         if st.session_state.picked_coords is not None:
@@ -301,7 +390,7 @@ if user_role == "Citizen (Report & Track)":
                 f"{st.session_state.picked_address}"
             )
         else:
-            st.warning("⚠️ No location pinned yet. Please click on the map to choose the location.")
+            st.warning("⚠️ No location pinned yet. Click anywhere on the map or use your current location.")
 
         # --- COMPLAINT DETAILS FORM ---
         with st.form(f"new_report_form_{st.session_state.form_reset_id}", clear_on_submit=True):
@@ -311,6 +400,7 @@ if user_role == "Citizen (Report & Track)":
                 "Detected Address (You may edit or add details):",
                 value=st.session_state.picked_address,
                 placeholder="Click on the map above to auto-fill the address...",
+                key=f"addr_input_{st.session_state.addr_version}",
             )
             form_description = st.text_area(
                 "Issue Description (Turkish):",
@@ -327,7 +417,7 @@ if user_role == "Citizen (Report & Track)":
                 st.session_state.last_created_info = None
 
                 if st.session_state.picked_coords is None:
-                    st.error("❌ Please click on the map to pin the issue location before submitting!")
+                    st.error("❌ Please pin a location on the map (or allow your current location) before submitting!")
                 elif not form_location.strip():
                     st.error("❌ Please make sure the address field is filled!")
                 elif not form_description.strip() and form_photo is None:
@@ -373,7 +463,7 @@ if user_role == "Citizen (Report & Track)":
                                 longitude=lon,
                             )
 
-                            # Store fresh tracking info, reset map/form completely, and refresh page
+                            # Save confirmation message, clear form & pin, and refresh page
                             st.session_state.last_created_info = {
                                 "id": sql_id,
                                 "department": selected_department,
@@ -384,9 +474,27 @@ if user_role == "Citizen (Report & Track)":
                             st.session_state.picked_address = ""
                             st.session_state.map_reset_id += 1
                             st.session_state.form_reset_id += 1
+                            st.session_state.addr_version += 1
                             st.rerun()
                     except Exception as err:
                         st.error(f"❌ An error occurred during AI analysis: {err}")
+
+        # Show confirmation right below Submit button (just like before);
+        # automatically disappears when starting a new complaint (new map pin / GPS / city change / close)
+        if st.session_state.last_created_info is not None:
+            info = st.session_state.last_created_info
+            msg_col, clear_col = st.columns([6, 1])
+            with msg_col:
+                st.success("✅ Your process has been initiated! The relevant department has been notified.")
+                st.info(
+                    f"🔑 **Your Complaint Tracking Number:** `{info['id']}`  |  "
+                    f"🏢 **Assigned Department:** `{info['department']}`"
+                )
+            with clear_col:
+                st.write("")
+                if st.button("✖ Close", use_container_width=True):
+                    st.session_state.last_created_info = None
+                    st.rerun()
 
     # --- TAB 2: SEARCH BY ID & RATE ---
     with citizen_tab2:
@@ -434,19 +542,14 @@ if user_role == "Citizen (Report & Track)":
                         st.divider()
 
                         status = found_record["status"]
-                        if status == "incoming":
-                            st.info(
-                                "📥 **Current Status:** Your report has been received by municipal dispatch "
-                                "and is awaiting review & department assignment."
-                            )
-                        elif status == "assigned":
+                        if status in ("pending", "incoming", "assigned"):
                             st.info(
                                 f"🕒 **Current Status:** Assigned to **{found_record['department']}** "
-                                "and queued for field action."
+                                "and queued for action (Pending)."
                             )
                         elif status == "in_progress":
                             st.warning(
-                                "⏳ **Current Status:** Currently being processed by the assigned team (In Progress)."
+                                f"⏳ **Current Status:** Currently being processed by **{found_record['department']}** (In Progress)."
                             )
                         elif status == "rejected":
                             st.error(
@@ -484,29 +587,29 @@ else:
     selected_city = st.selectbox("Please select the city:", cities, index=9)
     st.divider()
 
-    incoming_reports = db_get_incoming_reports(selected_city)
+    all_active_reports = db_get_all_active_reports(selected_city)
 
     staff_tab1, staff_tab2, staff_tab3, staff_tab4 = st.tabs([
-        f"📥 All Incoming Reports ({len(incoming_reports)})",
+        f"📥 All Active Reports ({len(all_active_reports)})",
         "🏢 Assigned Department Queues",
         "🗺️ Live Issue Map",
         "📊 Weekly Report & Resolution Analytics",
     ])
 
     # -----------------------------------------------------------------
-    # TAB 1: ALL INCOMING REPORTS (TRIAGE / DISPATCH — ASSIGN OR DELETE)
+    # TAB 1: ALL ACTIVE REPORTS (AUTO-ASSIGNED BY AI — OVERVIEW & DELETE)
     # -----------------------------------------------------------------
     with staff_tab1:
-        st.subheader(f"{get_municipality_name(selected_city)} — All Incoming Reports (Dispatch Center)")
+        st.subheader(f"{get_municipality_name(selected_city)} — All Active Reports")
         st.caption(
-            "Review newly submitted citizen reports here. Delete/reject invalid records or assign valid "
-            "reports to the appropriate department queue."
+            "All incoming reports are automatically routed to their departments by AI. "
+            "Deleting/rejecting a report here removes it from both this list and its assigned department queue."
         )
 
-        if len(incoming_reports) == 0:
-            st.success("🎉 All incoming reports have been reviewed and dispatched!")
+        if len(all_active_reports) == 0:
+            st.success("🎉 There are currently no active reports in this municipality.")
         else:
-            for record in incoming_reports:
+            for record in all_active_reports:
                 with st.container(border=True):
                     overdue_tag = "⚠️ OVERDUE! | " if record["is_overdue"] else ""
                     count_tag = (
@@ -525,39 +628,21 @@ else:
                     else:
                         st.success(f"🟢 {header_text} (Urgency: LOW)")
 
-                    st.write(f"**Complaint:** {record['description']}")
-                    st.caption(
-                        f"AI Suggested Department: **{record['department']}** | "
-                        f"Submitted: `{record['start_date']}` | "
-                        f"Target Completion: `{record['target_end_date']}`"
-                    )
-
-                    default_idx = (
-                        departments.index(record["department"])
-                        if record["department"] in departments
-                        else 0
-                    )
-                    col_dept, col_assign, col_del = st.columns([2, 1.5, 1.2])
-                    with col_dept:
-                        chosen_dept = st.selectbox(
-                            "Target Department:",
-                            departments,
-                            index=default_idx,
-                            key=f"dept_select_{record['id']}",
+                    info_col, del_col = st.columns([4.5, 1.3])
+                    with info_col:
+                        st.write(f"**Complaint:** {record['description']}")
+                        status_label = (
+                            "In Progress"
+                            if record["status"] == "in_progress"
+                            else "Pending"
                         )
-                    with col_assign:
-                        st.write("")
-                        st.write("")
-                        if st.button(
-                            "✅ Assign to Department",
-                            key=f"assign_{record['id']}",
-                            type="primary",
-                            use_container_width=True,
-                        ):
-                            db_assign_report(record["id"], chosen_dept)
-                            st.rerun()
-                    with col_del:
-                        st.write("")
+                        st.caption(
+                            f"🏢 Assigned Department: **{record['department']}** | "
+                            f"Status: `{status_label}` | "
+                            f"Submitted: `{record['start_date']}` | "
+                            f"Target Completion: `{record['target_end_date']}`"
+                        )
+                    with del_col:
                         st.write("")
                         if st.button(
                             "🗑️ Delete / Reject",
@@ -573,7 +658,7 @@ else:
     with staff_tab2:
         st.subheader(f"{get_municipality_name(selected_city)} — Department Field Queues")
         st.caption(
-            "Reports approved and assigned from Dispatch appear here by department. "
+            "Reports automatically assigned by AI appear here by department. "
             "Field teams can start processing or mark issues as resolved."
         )
 
@@ -617,9 +702,9 @@ else:
 
                     st.write(f"**Complaint:** {record['description']}")
                     status_badge = (
-                        "Assigned (Waiting)"
-                        if record["status"] == "assigned"
-                        else "In Progress"
+                        "In Progress"
+                        if record["status"] == "in_progress"
+                        else "Pending (Waiting)"
                     )
                     st.caption(
                         f"Status: `{status_badge}` | "
@@ -630,7 +715,7 @@ else:
                     # ONLY Start Processing & Mark as Resolved (NO Reject button)
                     btn_col1, btn_col2 = st.columns(2)
                     with btn_col1:
-                        if record["status"] == "assigned":
+                        if record["status"] != "in_progress":
                             if st.button(
                                 "🛠️ Start Processing",
                                 key=f"prog_{record['id']}",
@@ -660,7 +745,7 @@ else:
         with f_col1:
             status_option = st.selectbox(
                 "Filter by Status:",
-                ["Active Issues (Incoming / Assigned / In Progress)", "Resolved Issues", "All Issues"],
+                ["Active Issues (Pending / In Progress)", "Resolved Issues", "All Issues"],
             )
         with f_col2:
             dept_filter = st.selectbox(
@@ -876,7 +961,6 @@ else:
             else:
                 res_df = pd.DataFrame(resolved_details)
 
-                # Choose clean display unit automatically (minutes vs hours)
                 max_min = res_df["resolution_minutes"].max()
                 if max_min >= 120:
                     unit_label = "Resolution Time (Hours)"
