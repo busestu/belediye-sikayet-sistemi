@@ -1,10 +1,9 @@
-
 import sqlite3
 from datetime import datetime, timedelta
 
 def create_table():
     connection = sqlite3.connect("reports.db")
-    cursor = connection.cursor()#tablonun içinde
+    cursor = connection.cursor()
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS reports (
@@ -46,9 +45,7 @@ def calculate_target_date(start_date, urgency):
 def add_report(city, municipality, department, location, description, urgency):
     start_date = datetime.now()
     start_date_str = start_date.strftime("%Y-%m-%d %H:%M")
-
     location = " ".join(location.split()).lower()
-
     connection = sqlite3.connect("reports.db")
     cursor = connection.cursor()
 
@@ -71,14 +68,14 @@ def add_report(city, municipality, department, location, description, urgency):
                 SET report_count = ?, urgency = ?, target_end_date = ?
                 WHERE id = ?
             """, (new_count, new_urgency, new_target, record_id))
-            print(f"Report #{new_count} for ID {record_id}! Urgency changed from {old_urgency} -> {new_urgency}.")
+
         else:
             cursor.execute("""
                 UPDATE reports
                 SET report_count = ?
                 WHERE id = ?
             """, (new_count, record_id))
-            print(f"Report #{new_count} recorded for ID {record_id} (urgency unchanged).")
+
 
         connection.commit()
         connection.close()
@@ -97,7 +94,6 @@ def add_report(city, municipality, department, location, description, urgency):
     new_id = cursor.lastrowid
     connection.commit()
     connection.close()
-    print(f"New report added! Urgency: {urgency} -> Target End: {target_end_str}")
     return new_id
 
 
@@ -109,22 +105,16 @@ def escalate_urgency(current_urgency):
     return "red"
 
 
-def get_active_reports(municipality=None, department=None):
+def get_active_reports(municipality, department):
     connection = sqlite3.connect("reports.db")
     connection.row_factory = sqlite3.Row
     cursor = connection.cursor()
 
-    query = "SELECT * FROM reports WHERE status NOT IN ('resolved', 'rejected')"
-    parameters = []
-
-    if municipality:
-        query += " AND municipality = ?"
-        parameters.append(municipality)
-    if department:
-        query += " AND department = ?"
-        parameters.append(department)
-
-    query += """
+    cursor.execute("""
+        SELECT * FROM reports
+        WHERE status NOT IN ('resolved', 'rejected')
+          AND municipality = ?
+          AND department = ?
         ORDER BY
             CASE urgency
                 WHEN 'red' THEN 1
@@ -132,16 +122,18 @@ def get_active_reports(municipality=None, department=None):
                 WHEN 'green' THEN 3
             END,
             target_end_date ASC
-    """
+    """, (municipality, department))
 
-    cursor.execute(query, parameters)
-    records = [dict(row) for row in cursor.fetchall()]
+    rows = cursor.fetchall()
     connection.close()
 
     now = datetime.now()
-    for record in records:
+    records = []
+    for row in rows:
+        record = dict(row)
         target_date = datetime.strptime(record["target_end_date"], "%Y-%m-%d %H:%M")
         record["is_overdue"] = now > target_date
+        records.append(record)
 
     return records
 
@@ -160,20 +152,9 @@ def mark_report_resolved(report_id):
 
     connection.commit()
     connection.close()
-    print(f"Report ID {report_id} marked as resolved ({resolution_str}).")
 
-def get_report(report_id):
-        connection = sqlite3.connect("reports.db")
-        connection.row_factory = sqlite3.Row
-        cursor = connection.cursor()
 
-        cursor.execute("SELECT * FROM reports WHERE id = ?", (report_id,))
-        row = cursor.fetchone()
-        connection.close()
 
-        if row:
-            return dict(row)
-        return None
 
 def mark_report_in_progress(report_id):
         connection = sqlite3.connect("reports.db")
@@ -203,6 +184,21 @@ def reject_report(report_id):
         connection.close()
 
 
+def get_report(report_id):
+    connection = sqlite3.connect("reports.db")
+    connection.row_factory = sqlite3.Row
+    cursor = connection.cursor()
+
+    cursor.execute("SELECT * FROM reports WHERE id = ?", (report_id,))
+    row = cursor.fetchone()
+    connection.close()
+
+    if row:
+        return dict(row)
+    return None
+
+
+
 def save_score(report_id, score):
         connection = sqlite3.connect("reports.db")
         cursor = connection.cursor()
@@ -216,6 +212,7 @@ def save_score(report_id, score):
         connection.commit()
         connection.close()
 
+
 def get_last_n_business_days_start(n=5):
     current_date = datetime.now()
     business_days_counted = 0
@@ -226,33 +223,32 @@ def get_last_n_business_days_start(n=5):
     return current_date.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def get_weekly_report(city=None):
-    five_business_days_ago = get_last_n_business_days_start(5).strftime("%Y-%m-%d %H:%M")
+
+def get_weekly_report(city):
+    start_date = get_last_n_business_days_start(5)
+    start_str = start_date.strftime("%Y-%m-%d %H:%M")
+
     connection = sqlite3.connect("reports.db")
     connection.row_factory = sqlite3.Row
     cursor = connection.cursor()
 
-    query = """
+    cursor.execute("""
         SELECT
-            municipality,
             department,
             COUNT(*) AS total_reports,
             SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved,
-            SUM(CASE WHEN status IN ('pending', 'in_progress') THEN 1 ELSE 0 END) AS active,
-            SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected,
             ROUND(AVG(score), 2) AS average_score
         FROM reports
         WHERE start_date >= ?
-    """
-    parameters = [five_business_days_ago]
+          AND city = ?
+        GROUP BY department
+    """, (start_str, city))
 
-    if city:
-        query += " AND city = ?"
-        parameters.append(city)
-
-    query += " GROUP BY municipality, department"
-
-    cursor.execute(query, parameters)
-    report = [dict(row) for row in cursor.fetchall()]
+    rows = cursor.fetchall()
     connection.close()
-    return report
+
+    records = []
+    for row in rows:
+        records.append(dict(row))
+
+    return records
