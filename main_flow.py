@@ -1,5 +1,3 @@
-
-
 import streamlit as st
 import pandas as pd
 import plotly.express as px
@@ -7,25 +5,19 @@ import database as db
 from analyzer_llm import ComplaintAnalyzer
 
 # 1. PAGE CONFIG & TITLE
-st.set_page_config(page_title="Belediye Şikayet Sistemi", layout="wide")
+st.set_page_config(page_title="Municipal Complaint System", layout="wide")
 st.title("🏙️ Municipal Reports and Process Tracking System")
 
-# Uygulama her açıldığında SQLite tablosunun hazır olduğundan emin ol
+# Ensure SQLite table exists whenever the app starts
 db.create_table()
 
-# Arayüz için UI state değişkenleri
+# UI state variables
 if "last_created_info" not in st.session_state:
     st.session_state.last_created_info = None
 
 if "searched_id" not in st.session_state:
     st.session_state.searched_id = ""
 
-# LLM'den dönen İngilizce birim adlarını arayüz/SQL Türkçe birim adlarına eşleştirme
-DEPT_MAP = {
-    "Sanitation Department": "Temizlik İşleri",
-    "Public Works Department": "Fen İşleri",
-    "Municipal Police": "Zabıta",
-}
 
 @st.cache_resource
 def get_analyzer():
@@ -33,11 +25,11 @@ def get_analyzer():
 
 
 # =====================================================================
-# DATABASE BRIDGE FUNCTIONS (SQLite Entegrasyon Katmanı)
+# DATABASE BRIDGE FUNCTIONS (English values end-to-end)
 # =====================================================================
 
 def get_municipality_name(city):
-    return f"{city} Büyükşehir Belediyesi"
+    return f"{city} Metropolitan Municipality"
 
 
 def db_insert_report(city, department, location, description, urgency):
@@ -85,63 +77,55 @@ cities = [
     "Trabzon", "Van"
 ]
 
-departments = ["Zabıta", "Fen İşleri", "Temizlik İşleri"]
+departments = ["Municipal Police", "Public Works Department", "Sanitation Department"]
 
 # 2. SIDEBAR: USER ROLE SELECTION
-st.sidebar.header("Kullanıcı Paneli Seçimi")
+st.sidebar.header("User Panel Selection")
 user_role = st.sidebar.radio(
-    "Sisteme hangi rolde giriş yapıyorsunuz?",
-    ["Vatandaş (Bildirim & Sorgulama)", "Belediye Personeli (Yönetim Paneli)"]
+    "Select your role to enter the system:",
+    ["Citizen (Report & Track)", "Municipality Staff (Management Panel)"]
 )
 
 # =====================================================================
-# VIEW 1: CITIZEN INTERFACE (VATANDAŞ EKRANI)
+# VIEW 1: CITIZEN INTERFACE
 # =====================================================================
-if user_role == "Vatandaş (Bildirim & Sorgulama)":
-    st.header("📢 Vatandaş Şikayet ve Takip Ekranı")
+if user_role == "Citizen (Report & Track)":
+    st.header("📢 Citizen Complaint and Tracking Portal")
 
-    citizen_tab1, citizen_tab2 = st.tabs(["Yeni Şikayet Oluştur", "Şikayet Durumu Sorgula & Puanla"])
+    citizen_tab1, citizen_tab2 = st.tabs(["Submit New Complaint", "Track Status & Rate"])
 
-    # --- TAB 1: NEW COMPLAINT FORM (LLM ENTEGRE) ---
+    # --- TAB 1: NEW COMPLAINT FORM (LLM INTEGRATED) ---
     with citizen_tab1:
         with st.form("new_report_form", clear_on_submit=True):
-            st.subheader("Yeni Sorun Bildirimi")
+            st.subheader("New Issue Report")
 
-            form_city = st.selectbox("İl (Büyükşehir Belediyesi) Seçin:", cities, index=9)
+            form_city = st.selectbox("Select City (Metropolitan Municipality):", cities, index=9)
             form_location = st.text_input(
-                "Açık Konum / Adres (Zorunlu):",
-                placeholder="Örn: Bağlar Mah. Üniversite Cad. "
+                "Full Location / Address (Required):",
+                placeholder="Örn: Eski Bağlar Mah. Üniversite Cad., Tepebaşı"
             )
             form_description = st.text_area(
-                "Sorun Açıklaması:",
+                "Issue Description (Turkish):",
                 placeholder="Örn: Yolda büyük bir çukur var, araçlar zarar görüyor."
             )
-            tab_kamera, tab_galeri = st.tabs(["📷 Kamerayla Çek", "🖼️ Galeriden Yükle"])
+            form_photo = st.file_uploader(
+                "Upload or Take a Photo:",
+                type=["jpg", "jpeg", "png"]
+            )
 
-
-
-            with tab_galeri:
-                galeri_foto = st.file_uploader("Galeriden fotoğraf seçin", type=["jpg", "jpeg", "png"])
-
-            with tab_kamera:
-                kamera_foto = st.camera_input("Sorunun fotoğrafını çekin")
-
-            # Hangisinden fotoğraf geldiyse onu al
-            form_photo = kamera_foto if kamera_foto is not None else galeri_foto
-
-            submitted = st.form_submit_button("Şikayeti Gönder")
+            submitted = st.form_submit_button("Submit Complaint")
 
             if submitted:
                 st.session_state.last_created_info = None
 
                 if not form_location.strip():
-                    st.error("❌ Lütfen açık konum / adres alanını doldurun!")
+                    st.error("❌ Please fill in the full location / address field!")
                 elif not form_description.strip() and form_photo is None:
-                    st.error("❌ Lütfen bir sorun açıklaması yazın veya fotoğraf yükleyin!")
+                    st.error("❌ Please write an issue description or upload a photo!")
                 else:
                     try:
-                        with st.spinner("🤖 Yapay zeka bildiriminizi analiz ediyor..."):
-                            analyzer =get_analyzer()
+                        with st.spinner("🤖 AI is analyzing your report..."):
+                            analyzer = get_analyzer()
                             result = analyzer.analyze(
                                 city=form_city,
                                 location=form_location.strip(),
@@ -150,108 +134,118 @@ if user_role == "Vatandaş (Bildirim & Sorgulama)":
                             )
 
                         if not result.is_valid_complaint:
-                            reason = result.rejection_reason or "Bildiriminiz belediye hizmetleri ile ilişkili bulunamadı."
-                            st.error(f"🚫 Şikayetiniz kabul edilmedi: {reason}")
+                            reason = result.rejection_reason or "Your report was not found to be related to municipal services."
+                            st.error(f"🚫 Your complaint was not accepted: {reason}")
                         else:
-                            mapped_department = DEPT_MAP.get(result.department, "Fen İşleri")
-                            mapped_urgency = result.urgency if result.urgency in ("red", "yellow", "green") else "green"
+                            selected_department = (
+                                result.department
+                                if result.department in departments
+                                else "Public Works Department"
+                            )
+                            selected_urgency = (
+                                result.urgency
+                                if result.urgency in ("red", "yellow", "green")
+                                else "green"
+                            )
 
                             sql_id = db_insert_report(
                                 city=result.city,
-                                department=mapped_department,
+                                department=selected_department,
                                 location=result.location,
                                 description=result.description,
-                                urgency=mapped_urgency,
+                                urgency=selected_urgency,
                             )
                             st.session_state.last_created_info = {
                                 "id": sql_id,
-                                "department": mapped_department,
-                                "urgency": mapped_urgency,
+                                "department": selected_department,
+                                "urgency": selected_urgency,
                                 "description": result.description,
                             }
                     except Exception as err:
-                        st.error(f"❌ Yapay zeka analizi sırasında bir hata oluştu: {err}")
+                        st.error(f"❌ An error occurred during AI analysis: {err}")
 
         if st.session_state.last_created_info is not None:
             info = st.session_state.last_created_info
-            st.success("✅ Süreciniz başlatıldı! İlgili birim bilgilendirildi.")
-            st.info(
-                f"🔑 **Şikayet Takip Numaranız:** `{info['id']}`  \n")
+            st.success("✅ Your process has been initiated! The relevant department has been notified.")
+            st.info(f"🔑 **Your Complaint Tracking Number:** `{info['id']}`")
 
     # --- TAB 2: SEARCH BY ID & RATE ---
     with citizen_tab2:
-        st.subheader("Takip Numarası ile Durum Sorgulama")
+        st.subheader("Track Status by Tracking Number")
 
         col_input, col_btn = st.columns([3, 1])
         with col_input:
             query_input = st.text_input(
-                "Şikayet Takip Numaranızı Girin:",
+                "Enter Your Complaint Tracking Number:",
                 value=st.session_state.searched_id,
-                placeholder="Örn: 1"
+                placeholder="e.g., 1"
             ).strip()
         with col_btn:
             st.write("")
             st.write("")
-            search_clicked = st.button("🔍 Sorgula", use_container_width=True)
+            search_clicked = st.button("🔍 Track", use_container_width=True)
 
         if search_clicked:
             st.session_state.searched_id = query_input
 
         if st.session_state.searched_id:
             if not st.session_state.searched_id.isdigit():
-                st.error("❌ Takip numarası sadece rakamlardan oluşmalıdır (Örn: 1, 2, 4).")
+                st.error("❌ The tracking number must contain only digits (e.g., 1, 2, 4).")
             else:
                 search_id_int = int(st.session_state.searched_id)
                 found_record = db_get_report_by_id(search_id_int)
 
                 if found_record is None:
-                    st.error("❌ Girdiğiniz takip numarasına ait bir kayıt bulunamadı. Lütfen numarayı kontrol edin.")
+                    st.error("❌ No record was found for the tracking number you entered. Please check the number.")
                 else:
                     with st.container(border=True):
-                        st.markdown(f"### 📋 Kayıt #{found_record['id']} Detayları")
-                        st.write(f"**Belediye / Birim:** {found_record['municipality']} - {found_record['department']}")
-                        st.write(f"**Konum:** {found_record['location']}")
-                        st.write(f"**Açıklama:** {found_record['description']}")
-                        st.write(f"**Başvuru Tarihi:** {found_record['start_date']} | **Bildirim Sayısı:** {found_record['report_count']}")
+                        st.markdown(f"### 📋 Record #{found_record['id']} Details")
+                        st.write(f"**Municipality / Department:** {found_record['municipality']} - {found_record['department']}")
+                        st.write(f"**Location:** {found_record['location']}")
+                        st.write(f"**Description:** {found_record['description']}")
+                        st.write(
+                            f"**Submission Date:** {found_record['start_date']} | "
+                            f"**Report Count:** {found_record['report_count']}"
+                        )
 
                         st.divider()
 
                         if found_record["status"] == "pending":
-                            st.info("🕒 **Güncel Durum:** Bildiriminiz alındı, ilgili birim tarafından sıraya alındı (Beklemede).")
+                            st.info("🕒 **Current Status:** Your report has been received and queued by the relevant department (Pending).")
                         elif found_record["status"] == "in_progress":
-                            st.warning("⏳ **Güncel Durum:** İlgili ekip tarafından inceleniyor / işlemde.")
+                            st.warning("⏳ **Current Status:** Currently being reviewed / processed by the relevant team (In Progress).")
                         elif found_record["status"] == "rejected":
-                            st.error("🚫 **Güncel Durum:** Bildiriminiz geçersiz / reddedildi olarak işaretlendi.")
+                            st.error("🚫 **Current Status:** Your report has been marked as invalid / rejected.")
                         elif found_record["status"] == "resolved":
-                            st.success("🎉 **Güncel Durum:** Şikayetiniz çözüldü!")
+                            st.success("🎉 **Current Status:** Your complaint has been resolved!")
 
                             if found_record["score"] is None:
-                                st.write("Hizmet kalitemizi artırmak için lütfen çözümü 1 ile 5 arasında puanlayın:")
+                                st.write("Please rate the resolution from 1 to 5 to help us improve our service quality:")
                                 score = st.slider(
-                                    "Memnuniyet Puanınız:", 1, 5, 5,
+                                    "Your Satisfaction Rating:", 1, 5, 5,
                                     key=f"slider_{found_record['id']}"
                                 )
-                                if st.button("⭐ Puanı Gönder", key=f"rate_btn_{found_record['id']}"):
+                                if st.button("⭐ Submit Rating", key=f"rate_btn_{found_record['id']}"):
                                     db_save_rating(found_record["id"], score)
                                     st.rerun()
                             else:
                                 st.info(
-                                    f"⭐ Bu hizmete **{found_record['score']} / 5** puan verdiniz. Teşekkür ederiz!"
+                                    f"⭐ You rated this service **{found_record['score']} / 5**. Thank you!"
                                 )
 
 # =====================================================================
-# VIEW 2: MUNICIPALITY STAFF INTERFACE (BELEDİYE PERSONEL PANELİ)
+# VIEW 2: MUNICIPALITY STAFF INTERFACE
 # =====================================================================
 else:
-    st.header("🏛️ Belediye Birim Yönetim Paneli")
+    st.header("🏛️ Municipality Department Management Panel")
 
     selected_city = st.selectbox("Please select the city:", cities, index=9)
     st.divider()
 
-    all_tabs = departments + ["📊 Haftalık Rapor & Grafikler"]
+    all_tabs = departments + ["📊 Weekly Report & Charts"]
     tabs = st.tabs(all_tabs)
 
-    # --- İLK 3 SEKME: BİRİM İŞ LİSTELERİ ---
+    # --- FIRST 3 TABS: DEPARTMENT WORKLISTS ---
     for i in range(len(departments)):
         current_department = departments[i]
 
@@ -261,48 +255,48 @@ else:
             filtered_reports = db_get_open_reports(selected_city, current_department)
 
             if len(filtered_reports) == 0:
-                st.success("Bu birimde bekleyen bildiri bulunmuyor.")
+                st.success("There are no pending reports in this department.")
             else:
                 for record in filtered_reports:
                     with st.container(border=True):
-                        overdue_tag = "⚠️ SÜRESİ DOLDU! | " if record["is_overdue"] else ""
-                        count_tag = f" (👥 {record['report_count']} bildirim)" if record["report_count"] > 1 else ""
-                        header_text = f"{overdue_tag}Kayıt #{record['id']} - Konum: {record['location']}{count_tag}"
+                        overdue_tag = "⚠️ OVERDUE! | " if record["is_overdue"] else ""
+                        count_tag = f" (👥 {record['report_count']} reports)" if record["report_count"] > 1 else ""
+                        header_text = f"{overdue_tag}Record #{record['id']} - Location: {record['location']}{count_tag}"
 
                         if record["urgency"] == "red":
-                            st.error(f"🔴 {header_text} (Aciliyet: YÜKSEK)")
+                            st.error(f"🔴 {header_text} (Urgency: HIGH)")
                         elif record["urgency"] == "yellow":
-                            st.warning(f"🟡 {header_text} (Aciliyet: ORTA)")
+                            st.warning(f"🟡 {header_text} (Urgency: MEDIUM)")
                         else:
-                            st.success(f"🟢 {header_text} (Aciliyet: DÜŞÜK)")
+                            st.success(f"🟢 {header_text} (Urgency: LOW)")
 
-                        st.write(f"**Şikayet:** {record['description']}")
-                        st.caption(f"Durum: `{record['status']}` | Hedef Bitiş: `{record['target_end_date']}`")
+                        st.write(f"**Complaint:** {record['description']}")
+                        st.caption(f"Status: `{record['status']}` | Target Completion: `{record['target_end_date']}`")
 
                         btn_col1, btn_col2, btn_col3 = st.columns(3)
                         with btn_col1:
                             if record["status"] == "pending":
-                                if st.button("🛠️ İşleme Al", key=f"prog_{record['id']}"):
+                                if st.button("🛠️ Start Processing", key=f"prog_{record['id']}"):
                                     db_mark_as_in_progress(record["id"])
                                     st.rerun()
                         with btn_col2:
-                            if st.button("✅ Çözüldü Olarak İşaretle", key=f"res_{record['id']}"):
+                            if st.button("✅ Mark as Resolved", key=f"res_{record['id']}"):
                                 db_mark_as_resolved(record["id"])
                                 st.rerun()
                         with btn_col3:
-                            if st.button("🚫 Reddet", key=f"rej_{record['id']}"):
+                            if st.button("🚫 Reject", key=f"rej_{record['id']}"):
                                 db_reject_report(record["id"])
                                 st.rerun()
 
-    # --- 4. SEKME: 5 İŞ GÜNLÜK RAPORLAMA VE PLOTLY GRAFİKLERİ ---
+    # --- TAB 4: 5-BUSINESS-DAY REPORT & PLOTLY CHARTS ---
     with tabs[3]:
-        st.subheader(f"📊 {get_municipality_name(selected_city)} - Haftalık Birim Performans Raporu")
-        st.caption("Son 5 iş günü içerisindeki birim bazlı çözüm sayıları ve vatandaş memnuniyet puanları analizidir.")
+        st.subheader(f"📊 {get_municipality_name(selected_city)} - Weekly Department Performance Report")
+        st.caption("Analysis of department-based resolution counts and citizen satisfaction scores over the last 5 business days.")
 
         weekly_rows = db_get_weekly_reports(selected_city)
 
         if len(weekly_rows) == 0:
-            st.warning(f"{selected_city} için son 5 iş gününe ait kayıt bulunamadı.")
+            st.warning(f"No records found for {selected_city} in the last 5 business days.")
         else:
             raw_df = pd.DataFrame(weekly_rows)
 
@@ -320,69 +314,76 @@ else:
                     avg_rating = 0.0
 
                 summary_rows.append({
-                    "Birim": dept,
-                    "Toplam Bildirim": total_count,
-                    "Çözülen Sorun": resolved_count,
-                    "Ortalama Puan (5 Üzerinden)": avg_rating
+                    "Department": dept,
+                    "Total Reports": total_count,
+                    "Resolved Issues": resolved_count,
+                    "Average Rating (Out of 5)": avg_rating
                 })
 
             summary_df = pd.DataFrame(summary_rows)
 
             kpi1, kpi2, kpi3 = st.columns(3)
-            kpi1.metric("Toplam Bildirim (5 İş Günü)", int(summary_df["Toplam Bildirim"].sum()))
-            kpi2.metric("Çözülen Sorun (5 İş Günü)", int(summary_df["Çözülen Sorun"].sum()))
+            kpi1.metric("Total Reports (5 Business Days)", int(summary_df["Total Reports"].sum()))
+            kpi2.metric("Resolved Issues (5 Business Days)", int(summary_df["Resolved Issues"].sum()))
 
-            rated_only = summary_df[summary_df["Ortalama Puan (5 Üzerinden)"] > 0]
-            overall_avg = round(rated_only["Ortalama Puan (5 Üzerinden)"].mean(), 2) if len(rated_only) > 0 else 0.0
-            kpi3.metric("Belediye Genel Memnuniyeti", f"{overall_avg} / 5.0")
+            rated_only = summary_df[summary_df["Average Rating (Out of 5)"] > 0]
+            overall_avg = round(rated_only["Average Rating (Out of 5)"].mean(), 2) if len(rated_only) > 0 else 0.0
+            kpi3.metric("Overall Municipality Satisfaction", f"{overall_avg} / 5.0")
 
             st.divider()
 
             chart_col1, chart_col2 = st.columns(2)
 
             with chart_col1:
-                st.markdown("#### 1. Birim Bazlı Çözülen Sorun Sayısı")
+                st.markdown("#### 1. Resolved Issues by Department")
                 fig1 = px.bar(
                     summary_df,
-                    x="Birim",
-                    y=["Toplam Bildirim", "Çözülen Sorun"],
+                    x="Department",
+                    y=["Total Reports", "Resolved Issues"],
                     barmode="group",
-                    labels={"value": "Kayıt Sayısı", "variable": "Durum"},
+                    labels={"value": "Record Count", "variable": "Status"},
                     color_discrete_sequence=["#94a3b8", "#2563eb"]
                 )
                 st.plotly_chart(fig1, use_container_width=True)
 
-                best_dept_row = summary_df.loc[summary_df["Çözülen Sorun"].idxmax()]
-                st.info(
-                    f"📝 **Grafik Özeti:** Son 5 iş gününde {selected_city} genelinde en fazla sorun çözen birim "
-                    f"**{best_dept_row['Çözülen Sorun']} adet** ile **{best_dept_row['Birim']}** olmuştur."
-                )
+                if summary_df["Resolved Issues"].sum() > 0:
+                    best_dept_row = summary_df.loc[summary_df["Resolved Issues"].idxmax()]
+                    st.info(
+                        f"📝 **Chart Summary:** Over the last 5 business days in {selected_city}, "
+                        f"the department with the most resolved issues was **{best_dept_row['Department']}** "
+                        f"with **{best_dept_row['Resolved Issues']} resolved**."
+                    )
+                else:
+                    st.info(
+                        f"📝 **Chart Summary:** No issues have been marked as resolved in {selected_city} "
+                        f"over the last 5 business days yet."
+                    )
 
             with chart_col2:
-                st.markdown("#### 2. Birim Bazlı Vatandaş Memnuniyet Puanı")
+                st.markdown("#### 2. Citizen Satisfaction Score by Department")
                 fig2 = px.bar(
                     summary_df,
-                    x="Birim",
-                    y="Ortalama Puan (5 Üzerinden)",
-                    text="Ortalama Puan (5 Üzerinden)",
+                    x="Department",
+                    y="Average Rating (Out of 5)",
+                    text="Average Rating (Out of 5)",
                     range_y=[0, 5.5],
-                    color="Birim",
+                    color="Department",
                     color_discrete_sequence=["#ef4444", "#f59e0b", "#10b981"]
                 )
                 fig2.update_traces(textposition="outside")
                 st.plotly_chart(fig2, use_container_width=True)
 
                 if len(rated_only) > 0:
-                    top_rated_row = rated_only.loc[rated_only["Ortalama Puan (5 Üzerinden)"].idxmax()]
+                    top_rated_row = rated_only.loc[rated_only["Average Rating (Out of 5)"].idxmax()]
                     st.info(
-                        f"📝 **Grafik Özeti:** Vatandaş değerlendirmelerine göre son 5 iş gününün en yüksek memnuniyet "
-                        f"oranına sahip birimi **{top_rated_row['Ortalama Puan (5 Üzerinden)']} / 5.0** puan ile "
-                        f"**{top_rated_row['Birim']}** birimidir."
+                        f"📝 **Chart Summary:** Based on citizen evaluations over the last 5 business days, "
+                        f"the department with the highest satisfaction rating is **{top_rated_row['Department']}** "
+                        f"with **{top_rated_row['Average Rating (Out of 5)']} / 5.0**."
                     )
                 else:
                     st.info(
-                        "📝 **Grafik Özeti:** Son 5 iş gününde henüz vatandaşlar tarafından puanlanmış bir kayıt bulunmamaktadır."
+                        "📝 **Chart Summary:** There are no citizen-rated records in the last 5 business days yet."
                     )
 
-            with st.expander("📋 Birim Bazlı 5 İş Günlük Özet Tabloyu Görüntüle"):
+            with st.expander("📋 View 5-Business-Day Department Summary Table"):
                 st.dataframe(summary_df, use_container_width=True, hide_index=True)
