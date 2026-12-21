@@ -1,6 +1,8 @@
 streamlit
-google-genai
-Pillow
-python-dotenv
-plotly
 pandas
+plotly
+google-genai
+pillow
+folium
+streamlit-folium
+requests
