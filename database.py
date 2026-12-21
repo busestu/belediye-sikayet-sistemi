@@ -24,7 +24,7 @@ def create_table():
             location TEXT,
             description TEXT,
             urgency TEXT,
-            status TEXT DEFAULT 'incoming',
+            status TEXT DEFAULT 'pending',
             start_date TEXT,
             target_end_date TEXT,
             resolution_date TEXT,
@@ -142,11 +142,12 @@ def add_report(
     target_end = calculate_target_date(start_date, urgency)
     target_end_str = target_end.strftime("%Y-%m-%d %H:%M")
 
+    # Automatically assigned to AI-selected department with status 'pending'
     cursor.execute("""
         INSERT INTO reports (
             city, municipality, department, location, description,
             urgency, status, start_date, target_end_date, latitude, longitude
-        ) VALUES (?, ?, ?, ?, ?, ?, 'incoming', ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
     """, (
         city, municipality, department, location.strip(), description,
         urgency, start_date_str, target_end_str, latitude, longitude
@@ -157,12 +158,12 @@ def add_report(
     return new_id
 
 
-def get_incoming_reports(municipality=None):
+def get_all_active_reports(municipality=None):
     connection = sqlite3.connect("reports.db")
     connection.row_factory = sqlite3.Row
     cursor = connection.cursor()
 
-    query = "SELECT * FROM reports WHERE status = 'incoming'"
+    query = "SELECT * FROM reports WHERE status NOT IN ('resolved', 'rejected')"
     parameters = []
 
     if municipality:
@@ -176,7 +177,7 @@ def get_incoming_reports(municipality=None):
                 WHEN 'yellow' THEN 2
                 WHEN 'green' THEN 3
             END,
-            start_date ASC
+            target_end_date ASC
     """
 
     cursor.execute(query, parameters)
@@ -191,26 +192,12 @@ def get_incoming_reports(municipality=None):
     return records
 
 
-def assign_report(report_id, department):
-    connection = sqlite3.connect("reports.db")
-    cursor = connection.cursor()
-
-    cursor.execute("""
-        UPDATE reports
-        SET department = ?, status = 'assigned'
-        WHERE id = ?
-    """, (department, report_id))
-
-    connection.commit()
-    connection.close()
-
-
 def get_active_reports(municipality=None, department=None):
     connection = sqlite3.connect("reports.db")
     connection.row_factory = sqlite3.Row
     cursor = connection.cursor()
 
-    query = "SELECT * FROM reports WHERE status IN ('assigned', 'in_progress')"
+    query = "SELECT * FROM reports WHERE status NOT IN ('resolved', 'rejected')"
     parameters = []
 
     if municipality:
@@ -337,7 +324,7 @@ def get_map_reports(city=None, status_filter="active", department=None):
         parameters.append(city)
 
     if status_filter == "active":
-        query += " AND status IN ('incoming', 'assigned', 'in_progress')"
+        query += " AND status NOT IN ('resolved', 'rejected')"
     elif status_filter == "resolved":
         query += " AND status = 'resolved'"
     else:
@@ -377,7 +364,7 @@ def get_weekly_report(city=None):
             department,
             COUNT(*) AS total_reports,
             SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved,
-            SUM(CASE WHEN status IN ('incoming', 'assigned', 'in_progress') THEN 1 ELSE 0 END) AS active,
+            SUM(CASE WHEN status NOT IN ('resolved', 'rejected') THEN 1 ELSE 0 END) AS active,
             SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected,
             ROUND(AVG(score), 2) AS average_score,
             ROUND(AVG(resolution_minutes), 2) AS avg_resolution_minutes
