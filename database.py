@@ -1,16 +1,6 @@
 import sqlite3
 from datetime import datetime, timedelta
 
-
-def _parse_datetime(dt_str):
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
-        try:
-            return datetime.strptime(dt_str, fmt)
-        except (ValueError, TypeError):
-            continue
-    return datetime.now()
-
-
 def create_table():
     connection = sqlite3.connect("reports.db")
     cursor = connection.cursor()
@@ -28,28 +18,14 @@ def create_table():
             start_date TEXT,
             target_end_date TEXT,
             resolution_date TEXT,
-            resolution_minutes REAL,
-            latitude REAL,
-            longitude REAL,
             score INTEGER,
-            report_count INTEGER DEFAULT 1
+            report_count INTEGER DEFAULT 1,
+            is_approved INTEGER DEFAULT 0
         )
     """)
 
-    # Auto-migrate existing DB if new columns are missing
-    cursor.execute("PRAGMA table_info(reports)")
-    existing_columns = {row[1] for row in cursor.fetchall()}
-
-    if "latitude" not in existing_columns:
-        cursor.execute("ALTER TABLE reports ADD COLUMN latitude REAL")
-    if "longitude" not in existing_columns:
-        cursor.execute("ALTER TABLE reports ADD COLUMN longitude REAL")
-    if "resolution_minutes" not in existing_columns:
-        cursor.execute("ALTER TABLE reports ADD COLUMN resolution_minutes REAL")
-
     connection.commit()
     connection.close()
-
 
 def calculate_target_date(start_date, urgency):
     if urgency == "red":
@@ -67,53 +43,18 @@ def calculate_target_date(start_date, urgency):
     return start_date
 
 
-def escalate_urgency(current_urgency):
-    if current_urgency == "green":
-        return "yellow"
-    elif current_urgency == "yellow":
-        return "red"
-    return "red"
-
-
-def add_report(
-    city,
-    municipality,
-    department,
-    location,
-    description,
-    urgency,
-    latitude=None,
-    longitude=None,
-):
+def add_report(city, municipality, department, location, description, urgency):
     start_date = datetime.now()
-    start_date_str = start_date.strftime("%Y-%m-%d %H:%M:%S")
-    normalized_location = " ".join(location.split()).lower()
-
+    start_date_str = start_date.strftime("%Y-%m-%d %H:%M")
+    location = " ".join(location.split()).lower()
     connection = sqlite3.connect("reports.db")
     cursor = connection.cursor()
 
-    # Check duplicate active report by normalized address OR ~50m map proximity
-    if latitude is not None and longitude is not None:
-        cursor.execute("""
-            SELECT id, urgency, report_count FROM reports
-            WHERE city = ? AND department = ?
-              AND status NOT IN ('resolved', 'rejected')
-              AND (
-                  lower(location) = ?
-                  OR (
-                      latitude IS NOT NULL AND longitude IS NOT NULL
-                      AND ABS(latitude - ?) < 0.0005
-                      AND ABS(longitude - ?) < 0.0005
-                  )
-              )
-        """, (city, department, normalized_location, latitude, longitude))
-    else:
-        cursor.execute("""
-            SELECT id, urgency, report_count FROM reports
-            WHERE city = ? AND department = ? AND lower(location) = ?
-              AND status NOT IN ('resolved', 'rejected')
-        """, (city, department, normalized_location))
-
+    cursor.execute("""
+        SELECT id, urgency, report_count FROM reports
+        WHERE city = ? AND department = ? AND location = ?
+          AND status NOT IN ('resolved', 'rejected')
+    """, (city, department, location))
     existing_record = cursor.fetchone()
 
     if existing_record:
@@ -128,12 +69,14 @@ def add_report(
                 SET report_count = ?, urgency = ?, target_end_date = ?
                 WHERE id = ?
             """, (new_count, new_urgency, new_target, record_id))
+
         else:
             cursor.execute("""
                 UPDATE reports
                 SET report_count = ?
                 WHERE id = ?
             """, (new_count, record_id))
+
 
         connection.commit()
         connection.close()
@@ -142,35 +85,38 @@ def add_report(
     target_end = calculate_target_date(start_date, urgency)
     target_end_str = target_end.strftime("%Y-%m-%d %H:%M")
 
-    # Automatically assigned to AI-selected department with status 'pending'
     cursor.execute("""
         INSERT INTO reports (
             city, municipality, department, location, description,
-            urgency, status, start_date, target_end_date, latitude, longitude
-        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
-    """, (
-        city, municipality, department, location.strip(), description,
-        urgency, start_date_str, target_end_str, latitude, longitude
-    ))
+            urgency, status, start_date, target_end_date
+        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+    """, (city, municipality, department, location, description,
+          urgency, start_date_str, target_end_str))
     new_id = cursor.lastrowid
     connection.commit()
     connection.close()
     return new_id
 
 
-def get_all_active_reports(municipality=None):
+def escalate_urgency(current_urgency):
+    if current_urgency == "green":
+        return "yellow"
+    elif current_urgency == "yellow":
+        return "red"
+    return "red"
+
+
+def get_active_reports(municipality, department):
     connection = sqlite3.connect("reports.db")
     connection.row_factory = sqlite3.Row
     cursor = connection.cursor()
 
-    query = "SELECT * FROM reports WHERE status NOT IN ('resolved', 'rejected')"
-    parameters = []
-
-    if municipality:
-        query += " AND municipality = ?"
-        parameters.append(municipality)
-
-    query += """
+    cursor.execute("""
+        SELECT * FROM reports
+        WHERE status NOT IN ('resolved', 'rejected')
+          AND municipality = ?
+          AND department = ?
+          AND is_approved = 1
         ORDER BY
             CASE urgency
                 WHEN 'red' THEN 1
@@ -178,109 +124,117 @@ def get_all_active_reports(municipality=None):
                 WHEN 'green' THEN 3
             END,
             target_end_date ASC
-    """
+    """, (municipality, department))
 
-    cursor.execute(query, parameters)
-    records = [dict(row) for row in cursor.fetchall()]
+    rows = cursor.fetchall()
     connection.close()
 
     now = datetime.now()
-    for record in records:
-        target_date = _parse_datetime(record["target_end_date"])
+    records = []
+    for row in rows:
+        record = dict(row)
+        target_date = datetime.strptime(record["target_end_date"], "%Y-%m-%d %H:%M")
         record["is_overdue"] = now > target_date
+        records.append(record)
 
     return records
 
 
-def get_active_reports(municipality=None, department=None):
+def get_unapproved_reports(municipality):
     connection = sqlite3.connect("reports.db")
     connection.row_factory = sqlite3.Row
     cursor = connection.cursor()
 
-    query = "SELECT * FROM reports WHERE status NOT IN ('resolved', 'rejected')"
-    parameters = []
+    cursor.execute("""
+        SELECT * FROM reports
+        WHERE status NOT IN ('resolved', 'rejected')
+          AND municipality = ?
+          AND is_approved = 0
+        ORDER BY start_date DESC
+    """, (municipality,))
 
-    if municipality:
-        query += " AND municipality = ?"
-        parameters.append(municipality)
-    if department:
-        query += " AND department = ?"
-        parameters.append(department)
-
-    query += """
-        ORDER BY
-            CASE urgency
-                WHEN 'red' THEN 1
-                WHEN 'yellow' THEN 2
-                WHEN 'green' THEN 3
-            END,
-            target_end_date ASC
-    """
-
-    cursor.execute(query, parameters)
-    records = [dict(row) for row in cursor.fetchall()]
+    rows = cursor.fetchall()
     connection.close()
 
-    now = datetime.now()
-    for record in records:
-        target_date = _parse_datetime(record["target_end_date"])
-        record["is_overdue"] = now > target_date
+    records = []
+    for row in rows:
+        records.append(dict(row))
 
     return records
 
 
-def mark_report_in_progress(report_id):
+def approve_report(report_id):
     connection = sqlite3.connect("reports.db")
     cursor = connection.cursor()
 
     cursor.execute("""
         UPDATE reports
-        SET status = 'in_progress'
+        SET is_approved = 1
         WHERE id = ?
     """, (report_id,))
+
+    connection.commit()
+    connection.close()
+
+
+def update_department(report_id, new_department):
+    connection = sqlite3.connect("reports.db")
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        UPDATE reports
+        SET department = ?
+        WHERE id = ?
+    """, (new_department, report_id))
 
     connection.commit()
     connection.close()
 
 
 def mark_report_resolved(report_id):
-    now = datetime.now()
-    resolution_str = now.strftime("%Y-%m-%d %H:%M:%S")
+    resolution_str = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     connection = sqlite3.connect("reports.db")
     cursor = connection.cursor()
 
-    cursor.execute("SELECT start_date FROM reports WHERE id = ?", (report_id,))
-    row = cursor.fetchone()
-
-    resolution_minutes = None
-    if row and row[0]:
-        start_dt = _parse_datetime(row[0])
-        diff_minutes = (now - start_dt).total_seconds() / 60.0
-        resolution_minutes = round(max(diff_minutes, 0.1), 2)
-
     cursor.execute("""
         UPDATE reports
-        SET status = 'resolved', resolution_date = ?, resolution_minutes = ?
+        SET status = 'resolved', resolution_date = ?
         WHERE id = ?
-    """, (resolution_str, resolution_minutes, report_id))
+    """, (resolution_str, report_id))
 
     connection.commit()
     connection.close()
+
+
+
+
+def mark_report_in_progress(report_id):
+        connection = sqlite3.connect("reports.db")
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            UPDATE reports
+            SET status = 'in_progress'
+            WHERE id = ?
+        """, (report_id,))
+
+        connection.commit()
+        connection.close()
 
 
 def reject_report(report_id):
-    connection = sqlite3.connect("reports.db")
-    cursor = connection.cursor()
+        connection = sqlite3.connect("reports.db")
+        cursor = connection.cursor()
 
-    cursor.execute("""
-        UPDATE reports
-        SET status = 'rejected'
-        WHERE id = ?
-    """, (report_id,))
+        cursor.execute("""
+            UPDATE reports
+            SET status = 'rejected'
+            WHERE id = ?
+        """, (report_id,))
 
-    connection.commit()
-    connection.close()
+        connection.commit()
+        connection.close()
 
 
 def get_report(report_id):
@@ -297,49 +251,19 @@ def get_report(report_id):
     return None
 
 
+
 def save_score(report_id, score):
-    connection = sqlite3.connect("reports.db")
-    cursor = connection.cursor()
+        connection = sqlite3.connect("reports.db")
+        cursor = connection.cursor()
 
-    cursor.execute("""
-        UPDATE reports
-        SET score = ?
-        WHERE id = ? AND status = 'resolved'
-    """, (score, report_id))
+        cursor.execute("""
+            UPDATE reports
+            SET score = ?
+            WHERE id = ? AND status = 'resolved'
+        """, (score, report_id))
 
-    connection.commit()
-    connection.close()
-
-
-def get_map_reports(city=None, status_filter="active", department=None):
-    connection = sqlite3.connect("reports.db")
-    connection.row_factory = sqlite3.Row
-    cursor = connection.cursor()
-
-    query = "SELECT * FROM reports WHERE latitude IS NOT NULL AND longitude IS NOT NULL"
-    parameters = []
-
-    if city:
-        query += " AND city = ?"
-        parameters.append(city)
-
-    if status_filter == "active":
-        query += " AND status NOT IN ('resolved', 'rejected')"
-    elif status_filter == "resolved":
-        query += " AND status = 'resolved'"
-    else:
-        query += " AND status != 'rejected'"
-
-    if department and department != "All Departments":
-        query += " AND department = ?"
-        parameters.append(department)
-
-    query += " ORDER BY id DESC"
-
-    cursor.execute(query, parameters)
-    records = [dict(row) for row in cursor.fetchall()]
-    connection.close()
-    return records
+        connection.commit()
+        connection.close()
 
 
 def get_last_n_business_days_start(n=5):
@@ -352,63 +276,32 @@ def get_last_n_business_days_start(n=5):
     return current_date.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def get_weekly_report(city=None):
-    five_business_days_ago = get_last_n_business_days_start(5).strftime("%Y-%m-%d %H:%M:%S")
+
+def get_weekly_report(city):
+    start_date = get_last_n_business_days_start(5)
+    start_str = start_date.strftime("%Y-%m-%d %H:%M")
+
     connection = sqlite3.connect("reports.db")
     connection.row_factory = sqlite3.Row
     cursor = connection.cursor()
 
-    query = """
+    cursor.execute("""
         SELECT
-            municipality,
             department,
             COUNT(*) AS total_reports,
             SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved,
-            SUM(CASE WHEN status NOT IN ('resolved', 'rejected') THEN 1 ELSE 0 END) AS active,
-            SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected,
-            ROUND(AVG(score), 2) AS average_score,
-            ROUND(AVG(resolution_minutes), 2) AS avg_resolution_minutes
+            ROUND(AVG(score), 2) AS average_score
         FROM reports
         WHERE start_date >= ?
-    """
-    parameters = [five_business_days_ago]
+          AND city = ?
+        GROUP BY department
+    """, (start_str, city))
 
-    if city:
-        query += " AND city = ?"
-        parameters.append(city)
-
-    query += " GROUP BY municipality, department"
-
-    cursor.execute(query, parameters)
-    report = [dict(row) for row in cursor.fetchall()]
+    rows = cursor.fetchall()
     connection.close()
-    return report
 
+    records = []
+    for row in rows:
+        records.append(dict(row))
 
-def get_resolved_reports_weekly(city=None):
-    five_business_days_ago = get_last_n_business_days_start(5).strftime("%Y-%m-%d %H:%M:%S")
-    connection = sqlite3.connect("reports.db")
-    connection.row_factory = sqlite3.Row
-    cursor = connection.cursor()
-
-    query = """
-        SELECT
-            id, department, location, description, urgency,
-            start_date, resolution_date, resolution_minutes, score
-        FROM reports
-        WHERE status = 'resolved'
-          AND start_date >= ?
-          AND resolution_minutes IS NOT NULL
-    """
-    parameters = [five_business_days_ago]
-
-    if city:
-        query += " AND city = ?"
-        parameters.append(city)
-
-    query += " ORDER BY resolution_date DESC"
-
-    cursor.execute(query, parameters)
-    records = [dict(row) for row in cursor.fetchall()]
-    connection.close()
     return records
