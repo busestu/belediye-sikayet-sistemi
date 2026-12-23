@@ -42,7 +42,7 @@ class Complaint:
 class ComplaintAnalyzer:
     ZERO_SHOT_PROMPT = """
 You are a municipal complaint classification, address validation, and content filtering assistant.
-You will receive a citizen's city, location/address text, map pin status, complaint text, and OPTIONALLY an attached image.
+You will receive a citizen's city, location/address text, complaint text, and OPTIONALLY an attached image.
 Evaluate the complaint content and the address INDEPENDENTLY, then return ONLY valid JSON. Do not write any other explanation.
 
 1. Independent Content Validity Checks:
@@ -54,14 +54,22 @@ Evaluate the complaint content and the address INDEPENDENTLY, then return ONLY v
   If an image IS attached: set to `true` if it clearly shows an outdoor municipal issue; set to `false` if it is a selfie, portrait, indoor room, food, pet, screenshot, meme, or unrelated scene.
 
 2. Address Validation & Standardization (Combine `City` and `Location` inputs):
-- IMPORTANT MAP PIN RULE:
-  If `Map pin status` says "GPS pin IS provided", the exact physical location is ALREADY verified on the map. You MUST set `is_location_valid` to `true`, set `location_error` to `null`, and clean/standardize the provided Turkish address text nicely in `standardized_location` without rejecting it for missing sub-levels.
-- If `Map pin status` says "NO GPS pin":
-  Check if the combined address includes ALL 4 required Turkish address levels (İl, İlçe, Mahalle, Cadde/Sokak/Bulvar). Be tolerant of informal typing and abbreviations ("mah", "sk", "cd", "cad", "blv").
-  - `is_location_valid`: `true` if identifiable, `false` only if genuinely vague/missing.
-  - `location_error`: if `is_location_valid` is `false`, write a short, polite 1-sentence error IN ENGLISH specifying which part is missing; otherwise `null`.
+- Evaluate whether the combined address is specific enough for municipal teams to locate the issue.
+- ACCEPT (`is_location_valid: true`) in any of these cases:
+  a) GPS coordinates are provided (e.g., "Lat: 39.7767, Lng: 30.5206").
+  b) A full Turkish address with Mahalle, Cadde/Sokak/Bulvar, İlçe, and İl.
+  c) A partial but specific address from a map or citizen that contains at least 2 concrete local details within the city (for example: Mahalle + İlçe, Cadde/Sokak + İlçe, or a specific landmark/park/square/campus + İlçe or Mahalle).
+- REJECT (`is_location_valid: false`) ONLY if the location is genuinely too vague or meaningless to act on (e.g., only the city name, random letters, "evimin önü", "şurada").
+- IMPORTANT: Be strictly tolerant of informal Turkish typing, lowercase letters, missing commas, or common abbreviations ("mah", "mah.", "mh", "sk", "sk.", "sok", "cd", "cad", "blv"). NEVER reject an address just because of formatting or abbreviations.
+- `location_error` (string or null):
+  If `is_location_valid` is `false`, write a short, polite 1-sentence error IN ENGLISH asking the user to click a more specific spot on the map or provide at least a neighborhood/street and district.
+  If `is_location_valid` is `true`, set to `null`.
 - `standardized_location` (string or null):
-  If `is_location_valid` is `true`, format the address cleanly in Turkish Title Case (expand "Mah." -> "Mahallesi", "Cd."/"Cad." -> "Caddesi", "Sk." -> "Sokak", "Blv." -> "Bulvarı", remove building/door numbers).
+  If `is_location_valid` is `true`:
+  - If the input is GPS coordinates, keep them in the exact format `"Lat: <lat>, Lng: <lng>"`.
+  - Otherwise, normalize the available address parts into clean Turkish Title Case, ordered from most specific to most general (e.g., `"<Mahalle> Mahallesi, <Cadde/Sokak/Place>, <İlçe>, <İl>"`), omitting any level that was not provided instead of inventing one.
+  - Expand abbreviations consistently: "Mah."/"Mh" -> "Mahallesi", "Cd."/"Cad." -> "Caddesi", "Sk."/"Sok." -> "Sokak", "Blv." -> "Bulvarı".
+  - Remove building, door, or apartment numbers (e.g., "No:12") so reports from the same street/area match identically.
   If `is_location_valid` is `false`, set to `null`.
 
 3. Overall Content Decision:
@@ -107,6 +115,7 @@ Output format (ONLY this JSON structure):
             api_key=resolved_key,
             http_options=types.HttpOptions(timeout=timeout_ms),
         )
+
         self.models = [
             ("gemini-3.5-flash-lite", "MINIMAL"),
             ("gemini-3.6-flash", "MINIMAL"),
@@ -133,7 +142,6 @@ Output format (ONLY this JSON structure):
         location: str,
         citizen_message: str,
         image_source: Any | None = None,
-        has_coordinates: bool = False,
     ) -> Complaint:
         cleaned_city = city.strip() if city else ""
         cleaned_location = location.strip() if location else ""
@@ -146,23 +154,20 @@ Output format (ONLY this JSON structure):
                 location=cleaned_location,
                 description="",
                 is_valid_complaint=False,
-                rejection_reason="Please provide a valid complaint description or attach a photo.",
+                rejection_reason="Please provide a valid complaint description.",
             )
 
-        if not has_coordinates and (not cleaned_city or len(cleaned_location) < 5):
+        if not cleaned_city or len(cleaned_location) < 5:
             return Complaint(
                 city=cleaned_city,
                 location=cleaned_location,
                 description="",
                 is_valid_complaint=False,
-                rejection_reason="Please pin a location on the map or write the address in more detail.",
+                rejection_reason="Please write the address in more detail, including the city, district, neighborhood, and avenue/street.",
             )
 
         image_status_note = (
             "An image IS attached." if has_image else "NO image is attached."
-        )
-        map_pin_note = (
-            "GPS pin IS provided." if has_coordinates else "NO GPS pin."
         )
         text_section = (
             f'Citizen text: "{cleaned_message}"'
@@ -175,7 +180,6 @@ Output format (ONLY this JSON structure):
             f"Now evaluate the following input:\n"
             f'City: "{cleaned_city}"\n'
             f'Location: "{cleaned_location}"\n'
-            f"Map pin status: {map_pin_note}\n"
             f"Image status: {image_status_note}\n"
             f"{text_section}"
         )
@@ -208,7 +212,7 @@ Output format (ONLY this JSON structure):
         data = json.loads(response.text.strip())
         is_text_valid = bool(data.get("is_text_valid", False))
         is_image_valid = bool(data.get("is_image_valid", False)) if has_image else False
-        is_location_valid = True if has_coordinates else bool(data.get("is_location_valid", False))
+        is_location_valid = bool(data.get("is_location_valid", False))
         is_content_valid = is_text_valid or is_image_valid
 
         if not is_content_valid:
